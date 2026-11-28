@@ -761,7 +761,17 @@ function learnHtml() {
       ${src(L.mixSrc)}
     </section>
     <section class="learn-sec">
-      <h3>5 · ${esc(L.harmTitle)}</h3>
+      <h3>5 · ${esc(L.whichTitle)}</h3>
+      <p>${esc(L.whichText)}</p>
+      ${src(L.whichSrc)}
+    </section>
+    <section class="learn-sec">
+      <h3>6 · ${esc(L.codesTitle)}</h3>
+      <p>${esc(L.codesText)}</p>
+      ${src(L.codesSrc)}
+    </section>
+    <section class="learn-sec">
+      <h3>7 · ${esc(L.harmTitle)}</h3>
       <p>${esc(L.harmText)}</p>
       <ul class="harm-list">${HARMONIES.map(h => `<li><span class="harm-ic">${harmonyIcon(h.offs, h.key === 'lightDark')}</span>
         <span><b>${tr(h.key)}</b> · ${esc(L.harm[h.key])}</span></li>`).join('')}</ul>
