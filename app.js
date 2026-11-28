@@ -149,7 +149,7 @@ function wheelColours() {
 }
 
 /* ---------- Navigation: each page is a history entry, so the phone's back button works ---------- */
-const ui = { photo: null, wheelSize: 300, nextName: '' };
+const ui = { photo: null, wheelSize: 300, nextName: '', photoMode: 'colours', values: { n: 3, lim: [85, 171] } };
 history.scrollRestoration = 'manual';
 const depth = () => (history.state && history.state.d) || 0;
 function go(hash) { history.pushState({ d: depth() + 1 }, '', '#' + hash); render(); }
@@ -195,7 +195,7 @@ function render() {
   });
   scrollTo(0, same ? y : 0);
   if (name === 'wheel') setupWheel();
-  if (name === 'photo' && ui.photo) setupPhoto();
+  if (name === 'photo' && ui.photo) { if (ui.photoMode === 'values') setupValues(); else setupPhoto(); }
 }
 
 const menuIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>';
@@ -503,10 +503,13 @@ async function sharePalette(p) {
   const blob = await paletteImage(p);
   if (!blob) { toast(tr('copyFailed')); return; }
   const fileName = (p.name.replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '') || 'palette') + '.png';
+  shareImage(blob, fileName, p.name, `${p.name}\n${p.colors.join(' ')}`);
+}
+/* Share a picture with the phone's share menu, or save it when sharing files isn't available */
+async function shareImage(blob, fileName, title, text) {
   const file = new File([blob], fileName, { type: 'image/png' });
-  const text = `${p.name}\n${p.colors.join(' ')}`;
   if (navigator.canShare && navigator.canShare({ files: [file] })) {
-    try { await navigator.share({ files: [file], title: p.name, text }); } catch (e) { /* closed by the user */ }
+    try { await navigator.share({ files: [file], title, text }); } catch (e) { /* closed by the user */ }
     return;
   }
   const a = document.createElement('a');
@@ -539,8 +542,14 @@ function photoHtml() {
       <p class="hint center">${tr('photoNote')}</p>
     </div>`;
   }
+  const modeSwitch = `<div class="seg photo-mode" role="group" aria-label="${tr('photoModeLabel')}">
+      <button data-act="photo-mode" data-mode="colours" aria-pressed="${ui.photoMode !== 'values'}">${tr('modeColours')}</button>
+      <button data-act="photo-mode" data-mode="values" aria-pressed="${ui.photoMode === 'values'}">${tr('modeValues')}</button>
+    </div>`;
+  if (ui.photoMode === 'values') return valuesHtml(ph, modeSwitch);
   return `<div class="view with-tabs">
     ${topbar(tr('photoTitle'))}
+    ${modeSwitch}
     <div class="photo" id="photo" style="aspect-ratio:${ph.w} / ${ph.h}">
       <canvas id="photo-canvas" width="${ph.w}" height="${ph.h}"></canvas>
       <div id="pins"></div>
@@ -573,7 +582,11 @@ function loadPhoto(file) {
     const ctx = cv.getContext('2d', { willReadFrequently: true });
     ctx.drawImage(img, 0, 0, w, h);
     URL.revokeObjectURL(url);
-    ui.photo = { canvas: cv, data: ctx.getImageData(0, 0, w, h).data, w, h, pins: [] };
+    const data = ctx.getImageData(0, 0, w, h).data;
+    /* Brightness of each pixel (0 dark – 255 light), for the value study */
+    const lum = new Uint8Array(w * h);
+    for (let i = 0; i < lum.length; i++) lum[i] = Math.round(0.299 * data[i * 4] + 0.587 * data[i * 4 + 1] + 0.114 * data[i * 4 + 2]);
+    ui.photo = { canvas: cv, data, lum, w, h, pins: [] };
     ui.reading = false;
     findColours(5);
     if (currentRoute().name !== 'photo') switchTab('photo'); else render();
@@ -682,6 +695,100 @@ function setupPhoto() {
   };
   box.addEventListener('pointerup', stop);
   box.addEventListener('pointercancel', stop);
+}
+
+/* ---------- Values: the photo simplified into 2–5 greys ---------- */
+const evenLimits = n => Array.from({ length: n - 1 }, (_, i) => Math.round(256 * (i + 1) / n));
+const valueGreys = n => Array.from({ length: n }, (_, k) => Math.round(28 + (232 - 28) * k / (n - 1)));
+function valuesHtml(ph, modeSwitch) {
+  const n = ui.values.n;
+  return `<div class="view with-tabs">
+    ${topbar(tr('valuesTitle'))}
+    ${modeSwitch}
+    <div class="photo" id="photo" style="aspect-ratio:${ph.w} / ${ph.h}">
+      <canvas id="photo-canvas" width="${ph.w}" height="${ph.h}" aria-label="${tr('valuesAria', n)}" role="img"></canvas>
+    </div>
+    <p class="hint">${tr('holdOriginal')}</p>
+    <p class="field-label">${tr('steps')}</p>
+    <div class="seg steps" role="group" aria-label="${tr('steps')}">
+      ${[2, 3, 4, 5].map(k => `<button data-act="steps" data-n="${k}" aria-pressed="${k === n}">${k}</button>`).join('')}
+    </div>
+    <p class="field-label">${tr('limits')} <span class="muted">${tr('dragMarkers')}</span></p>
+    <div class="vbar" id="vbar"></div>
+    <div class="vbar-ends"><span>${tr('dark')}</span><span>${tr('light')}</span></div>
+    <div class="btns">
+      <button class="btn grow" data-act="pick-photo">${tr('anotherPhoto')}</button>
+      <button class="btn primary grow" data-act="share-values">${tr('sharePicture')}</button>
+    </div>
+  </div>`;
+}
+/* Draws the photo in greys (or the original while it's held) into a canvas */
+function paintValues(cv, original) {
+  const ph = ui.photo, ctx = cv.getContext('2d');
+  if (original) { ctx.drawImage(ph.canvas, 0, 0); return; }
+  const lim = ui.values.lim, greys = valueGreys(ui.values.n);
+  const lut = new Uint8Array(256);
+  for (let v = 0, k = 0; v < 256; v++) { while (k < lim.length && v >= lim[k]) k++; lut[v] = greys[k]; }
+  const img = ctx.createImageData(ph.w, ph.h), d = img.data;
+  for (let i = 0; i < ph.lum.length; i++) { const g = lut[ph.lum[i]]; d[i * 4] = d[i * 4 + 1] = d[i * 4 + 2] = g; d[i * 4 + 3] = 255; }
+  ctx.putImageData(img, 0, 0);
+}
+function paintBar() {
+  const { n, lim } = ui.values, greys = valueGreys(n), edges = [0, ...lim, 256];
+  $('#vbar').innerHTML = greys.map((g, k) => `<i style="left:${edges[k] / 2.56}%;width:${(edges[k + 1] - edges[k]) / 2.56}%;background:rgb(${g},${g},${g})"></i>`).join('')
+    + lim.map((v, i) => `<button class="vmark" data-mark="${i}" style="left:${v / 2.56}%" aria-label="${tr('limitN', i + 1)}"><span></span></button>`).join('');
+}
+function setupValues() {
+  const cv = $('#photo-canvas');
+  paintValues(cv, false);
+  paintBar();
+  /* Hold the photo to see the original colours */
+  const show = on => paintValues(cv, on);
+  cv.addEventListener('pointerdown', ev => { ev.preventDefault(); show(true); });
+  ['pointerup', 'pointerleave', 'pointercancel'].forEach(t => cv.addEventListener(t, () => show(false)));
+  cv.addEventListener('contextmenu', ev => ev.preventDefault());
+  /* Drag a marker to move the limit between two greys */
+  const bar = $('#vbar');
+  let active = -1, raf = 0;
+  /* Grab the marker nearest to the finger, so two markers close together can still be pulled apart */
+  bar.addEventListener('pointerdown', ev => {
+    const r = bar.getBoundingClientRect(), x = (ev.clientX - r.left) / r.width * 256;
+    let best = -1, bd = Infinity;
+    ui.values.lim.forEach((v, i) => { const d = Math.abs(v - x); if (d < bd || (d === bd && x > v)) { bd = d; best = i; } });
+    if (best < 0 || bd / 256 * r.width > 28) return;
+    ev.preventDefault();
+    active = best;
+    bar.setPointerCapture(ev.pointerId);
+  });
+  bar.addEventListener('pointermove', ev => {
+    if (active < 0) return;
+    const r = bar.getBoundingClientRect(), lim = ui.values.lim;
+    const lo = active ? lim[active - 1] + 8 : 8, hi = active < lim.length - 1 ? lim[active + 1] - 8 : 248;
+    lim[active] = clamp(Math.round((ev.clientX - r.left) / r.width * 256), lo, hi);
+    cancelAnimationFrame(raf);
+    raf = requestAnimationFrame(() => { paintBar(); paintValues(cv, false); });
+  });
+  ['pointerup', 'pointercancel'].forEach(t => bar.addEventListener(t, () => { active = -1; }));
+}
+/* The grey picture to share, with a small line underneath */
+function valuesImage() {
+  const ph = ui.photo, foot = Math.round(Math.max(48, ph.w * 0.07));
+  const cv = document.createElement('canvas');
+  cv.width = ph.w; cv.height = ph.h;
+  paintValues(cv, false);
+  const out = document.createElement('canvas');
+  out.width = ph.w; out.height = ph.h + foot;
+  const ctx = out.getContext('2d');
+  ctx.fillStyle = '#F4F4F4'; ctx.fillRect(0, 0, out.width, out.height);
+  ctx.drawImage(cv, 0, 0);
+  ctx.fillStyle = '#6B6B6B'; ctx.font = `400 ${Math.round(foot * 0.38)}px system-ui, sans-serif`; ctx.textBaseline = 'middle';
+  ctx.fillText(tr('madeWith'), Math.round(foot * 0.4), ph.h + foot / 2);
+  return new Promise(res => out.toBlob(res, 'image/png'));
+}
+async function shareValues() {
+  const blob = await valuesImage();
+  if (!blob) { toast(tr('copyFailed')); return; }
+  shareImage(blob, `values-${ui.values.n}.png`, tr('valuesTitle'), '');
 }
 
 /* ---------- Learn: colour theory and the physics of light ---------- */
@@ -888,6 +995,9 @@ document.addEventListener('click', ev => {
     case 'fewer': if (ui.photo && ui.photo.pins.length > 2) { findColours(ui.photo.pins.length - 1); render(); } break;
     case 'more': if (ui.photo && ui.photo.pins.length < MAX_COLOURS) { findColours(ui.photo.pins.length + 1); render(); } break;
     case 'save-photo': if (ui.photo) openSaveSheet(ui.photo.pins.map(p => p.hex), 'photo'); break;
+    case 'photo-mode': ui.photoMode = b.dataset.mode === 'values' ? 'values' : 'colours'; render(); break;
+    case 'steps': { const n = clamp(Number(b.dataset.n) || 3, 2, 5); ui.values = { n, lim: evenLimits(n) }; render(); break; }
+    case 'share-values': if (ui.photo) shareValues(); break;
     case 'lang':
       lang = b.dataset.lang === 'it' ? 'it' : 'en';
       settings.lang = lang;
